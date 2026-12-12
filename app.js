@@ -13,7 +13,7 @@ const FIELD_CONFIG = [
 ];
 
 let currentRecord = null;
-let chatHistory = [];
+let chatInteractionId = null;
 let loadingTimer = null;
 
 // DOM references
@@ -146,7 +146,7 @@ function renderSourceBadge(field) {
 
 function loadRecordIntoUI(record) {
   currentRecord = record;
-  chatHistory = [];
+  chatInteractionId = null;
   const d = record.dossier;
 
   workspace.hidden = false;
@@ -175,7 +175,10 @@ function loadRecordIntoUI(record) {
   }
 
   const regField = d.details?.registration_link;
-  const regUrl = safeUrl(regField?.source_url) || safeUrl(regField?.value) || safeUrl(record.submitted_url);
+  const regUrl =
+    safeUrl(regField?.source_url) ||
+    safeUrl(regField?.value) ||
+    safeUrl(record.submitted_url);
   const regCta = document.getElementById("register-cta");
   if (regUrl) {
     regCta.href = regUrl;
@@ -337,15 +340,18 @@ async function sendChatQuestion(questionText) {
         question: cleanQ,
         eventDossier: currentRecord.dossier,
         submittedUrl: currentRecord.submitted_url,
-        history: chatHistory
+        previousInteractionId: chatInteractionId
       })
     });
 
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Chat request failed.");
+    if (!res.ok) {
+      throw new Error(data.details ? `${data.error} (${data.details})` : (data.error || "Chat request failed."));
+    }
 
-    chatHistory.push({ role: "user", text: cleanQ });
-    chatHistory.push({ role: "model", text: data.answer });
+    if (data.interaction_id) {
+      chatInteractionId = data.interaction_id;
+    }
     appendChatMessage("ai", data.answer, data.sources || []);
   } catch (err) {
     appendChatMessage("ai", `Error: ${err.message}`);
@@ -369,7 +375,9 @@ analyzeForm.addEventListener("submit", async (e) => {
       body: JSON.stringify({ url: rawUrl })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to analyze link.");
+    if (!res.ok) {
+      throw new Error(data.details ? `${data.error} (${data.details})` : (data.error || "Failed to analyze link."));
+    }
 
     saveEventRecord(data);
     loadRecordIntoUI(data);

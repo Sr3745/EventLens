@@ -26,6 +26,10 @@
   border-radius: 0;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   font-family: var(--font-body);
   font-weight: 500;

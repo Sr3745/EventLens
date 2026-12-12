@@ -3,17 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EventLens — Smart Event Decoder &amp; Prep Guide</title>
+  <title>EVENTLENS — Paste Link. Know Rules.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@700&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-dot"></span>
-      <h1>EventLens</h1>
-      <span class="tag">Smart Enrichment</span>
+    <div class="brand-row">
+      <div class="brand">
+        <h1>EVENT<span class="hl-yellow">LENS</span></h1>
+      </div>
+      <span class="sticker-red">PASTE LINK &rarr; KNOW RULES</span>
     </div>
-    <p class="subtitle">Paste any hackathon, tech fest, or management event link for verified details, Q&amp;A, and a custom prep path.</p>
+    <p class="subtitle">
+      Paste any hackathon, tech fest, or management event link for verified details, instant Q&amp;A, and a custom prep path.
+    </p>
   </header>
 
   <main class="container">
@@ -23,25 +32,27 @@
         <input
           type="text"
           id="event-url-input"
-          placeholder="Paste event link (e.g., [https://lu.ma/](https://lu.ma/)..., Devfolio, Unstop, MLH, college fest URL)"
+          placeholder="Paste event link (e.g., lu.ma/..., devfolio.co, unstop.com, college fest URL)"
           required
           autocomplete="off"
         />
-        <button type="submit" id="analyze-btn">Analyze Event</button>
+        <button type="submit" id="analyze-btn">ANALYZE EVENT</button>
       </form>
 
       <div class="history-bar" id="history-bar" hidden>
-        <span class="history-label">Recent:</span>
+        <span class="history-label">RECENT:</span>
         <div id="history-chips" class="chip-row"></div>
       </div>
     </section>
 
     <!-- Loading Progress -->
     <section id="loading-panel" class="status-card" hidden>
-      <div class="spinner"></div>
+      <div class="spinner" aria-hidden="true"></div>
       <div>
         <h3 id="loading-title">Reading submitted event page...</h3>
-        <p id="loading-step" class="muted">Checking for missing rules, tracks, prizes, and cross-verifying official web sources.</p>
+        <p id="loading-step" class="muted">
+          Checking for missing rules, tracks, prizes, and cross-verifying official web sources.
+        </p>
       </div>
     </section>
 
@@ -61,8 +72,15 @@
             <h2 id="event-title"></h2>
             <p id="event-organizer" class="muted"></p>
           </div>
-          <a id="register-cta" class="cta-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>
-            Open Registration &#8599;
+          <a
+            id="register-cta"
+            class="cta-btn"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            OPEN REGISTRATION &#8599;
           </a>
         </div>
         <p id="event-tldr" class="tldr"></p>
@@ -71,9 +89,9 @@
 
       <!-- Workspace Navigation Tabs -->
       <nav class="tabs" role="tablist">
-        <button class="tab-btn active" data-tab="summary">Verified Summary</button>
-        <button class="tab-btn" data-tab="prep">Adaptive Prep Guide</button>
-        <button class="tab-btn" data-tab="chat">Event Q&amp;A Chat</button>
+        <button class="tab-btn active" data-tab="summary">01 / VERIFIED SUMMARY</button>
+        <button class="tab-btn" data-tab="prep">02 / ADAPTIVE PREP GUIDE</button>
+        <button class="tab-btn" data-tab="chat">03 / EVENT Q&amp;A CHAT</button>
       </nav>
 
       <!-- TAB 1: Verified Summary -->
@@ -81,7 +99,7 @@
         <div id="details-grid" class="details-grid"></div>
 
         <div class="sources-box">
-          <h3>Verified Sources Checked</h3>
+          <h3>VERIFIED SOURCES CHECKED</h3>
           <ul id="verified-sources-list" class="sources-list"></ul>
         </div>
       </div>
@@ -89,19 +107,19 @@
       <!-- TAB 2: Adaptive Prep Guide -->
       <div id="tab-prep" class="tab-panel" hidden>
         <div class="prep-strategy">
-          <h3>Tailored Strategy</h3>
+          <h3>TAILORED STRATEGY</h3>
           <p id="prep-strategy-text"></p>
           <div class="tools-row" id="prep-tools-row"></div>
         </div>
 
         <div class="prep-columns">
           <div class="prep-box">
-            <h3>Prerequisite Topics &amp; Skills</h3>
+            <h3>PREREQUISITE TOPICS &amp; SKILLS</h3>
             <div id="prep-prereqs-list" class="prereq-list"></div>
           </div>
 
           <div class="prep-box">
-            <h3>Action Checklist</h3>
+            <h3>ACTION CHECKLIST</h3>
             <div id="prep-checklist" class="checklist"></div>
           </div>
         </div>
@@ -120,7 +138,7 @@
               required
               autocomplete="off"
             />
-            <button type="submit" id="chat-send-btn">Ask</button>
+            <button type="submit" id="chat-send-btn">ASK</button>
           </form>
         </div>
       </div>

@@ -117,9 +117,31 @@ const eventDossierSchema = {
   ]
 };
 
+function cleanTitle(raw = "") {
+  return raw
+    .replace(/\s*[·|\-–—]\s*(Luma|Lu\.ma|Devfolio|Unstop|Devpost|Eventbrite|Meetup).*\$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findEventInJsonLd(node) {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findEventInJsonLd(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  const typeVal = Array.isArray(node["@type"]) ? node["@type"].join(" ") : String(node["@type"] || "");
+  if (/Event/i.test(typeVal)) return node;
+  if (node["@graph"]) return findEventInJsonLd(node["@graph"]);
+  return null;
+}
+
 async function fetchPageSnapshot(url) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 7000);
+  const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
     const response = await fetch(url, {
@@ -132,21 +154,50 @@ async function fetchPageSnapshot(url) {
       }
     });
 
-    if (!response.ok) return { ok: false, text: "" };
+    if (!response.ok) return { ok: false, text: "", anchors: {} };
 
     const html = await response.text();
 
     const jsonLdBlocks = [];
+    const anchors = { name: "", organizer: "", location: "" };
     const ldRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
     let match;
     while ((match = ldRegex.exec(html)) !== null) {
-      jsonLdBlocks.push(match[1].trim());
+      const rawJson = match[1].trim();
+      jsonLdBlocks.push(rawJson);
+      try {
+        const parsed = JSON.parse(rawJson);
+        const ev = findEventInJsonLd(parsed);
+        if (ev) {
+          if (ev.name && !anchors.name) anchors.name = String(ev.name).trim();
+          if (ev.organizer && !anchors.organizer) {
+            const org = Array.isArray(ev.organizer) ? ev.organizer[0] : ev.organizer;
+            anchors.organizer = typeof org === "string" ? org : String(org?.name || "").trim();
+          }
+          if (ev.location && !anchors.location) {
+            const loc = Array.isArray(ev.location) ? ev.location[0] : ev.location;
+            anchors.location =
+              typeof loc === "string"
+                ? loc
+                : String(loc?.name || loc?.address?.addressLocality || "").trim();
+          }
+        }
+      } catch {
+        // Ignore malformed JSON-LD blocks
+      }
     }
 
+    const ogTitleMatch = html.match(
+      /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i
+    );
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const metaDescMatch = html.match(
       /<meta[^>]+(?:name=["']description["']|property=["']og:description["'])[^>]+content=["']([^"']+)["']/i
     );
+
+    if (!anchors.name) {
+      anchors.name = cleanTitle(ogTitleMatch?.[1] || titleMatch?.[1] || "");
+    }
 
     const visibleText = html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -154,45 +205,80 @@ async function fetchPageSnapshot(url) {
       .replace(/<[^>]+>/g, " ")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 10000);
+      .slice(0, 9000);
 
     const summary = [
       titleMatch ? `PAGE TITLE: ${titleMatch[1].trim()}` : "",
       metaDescMatch ? `META DESCRIPTION: ${metaDescMatch[1].trim()}` : "",
-      jsonLdBlocks.length ? `STRUCTURED JSON-LD:\n${jsonLdBlocks.join("\n").slice(0, 6000)}` : "",
+      jsonLdBlocks.length ? `STRUCTURED JSON-LD:\n${jsonLdBlocks.join("\n").slice(0, 5000)}` : "",
       visibleText ? `PAGE TEXT:\n${visibleText}` : ""
     ]
       .filter(Boolean)
       .join("\n\n");
 
-    return { ok: true, text: summary };
+    return { ok: summary.length > 80, text: summary, anchors };
   } catch {
-    return { ok: false, text: "" };
+    return { ok: false, text: "", anchors: {} };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-function extractCitations(interaction) {
-  const citations = [];
-  for (const step of interaction.steps || []) {
-    if (step.type === "model_output") {
-      for (const contentBlock of step.content || []) {
-        if (contentBlock.type === "text" && contentBlock.annotations) {
-          for (const annotation of contentBlock.annotations) {
-            if (annotation.type === "url_citation" && annotation.url) {
-              citations.push({
-                title: annotation.title || annotation.url,
-                url: annotation.url,
-                origin: "google_search"
-              });
-            }
-          }
-        }
-      }
-    }
+async function tavilyExtract(url) {
+  if (!process.env.TAVILY_API_KEY) return "";
+  try {
+    const res = await fetch("https://api.tavily.com/extract", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.TAVILY_API_KEY}`
+      },
+      body: JSON.stringify({ urls: [url] })
+    });
+    if (!res.ok) return "";
+    const data = await res.json();
+    return (data.results?.[0]?.raw_content || "").slice(0, 9000);
+  } catch {
+    return "";
   }
-  return citations;
+}
+
+async function tavilySearch(query, maxResults = 5) {
+  if (!process.env.TAVILY_API_KEY || !query.trim()) return [];
+  try {
+    const res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.TAVILY_API_KEY}`
+      },
+      body: JSON.stringify({
+        query: query.slice(0, 380),
+        search_depth: "basic",
+        max_results: maxResults
+      })
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.results || [])
+      .filter((r) => r.url)
+      .map((r) => ({
+        title: r.title || r.url,
+        url: r.url,
+        content: (r.content || "").slice(0, 1500)
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonSafe(rawText = "") {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/\s*```$/, "");
+  return JSON.parse(cleaned);
 }
 
 export default async function handler(req, res) {
@@ -223,81 +309,83 @@ export default async function handler(req, res) {
   const ai = new GoogleGenAI({});
 
   try {
-    // 1. Fetch pasted page directly (captures Luma/Devfolio/Unstop HTML + JSON-LD)
-    const pageSnapshot = await fetchPageSnapshot(normalizedUrl);
+    // 1. Read the pasted event page (direct fetch + Tavily extract fallback for JS-heavy pages)
+    let pageSnapshot = await fetchPageSnapshot(normalizedUrl);
+    if (!pageSnapshot.ok && process.env.TAVILY_API_KEY) {
+      const extracted = await tavilyExtract(normalizedUrl);
+      if (extracted) {
+        pageSnapshot = { ok: true, text: `EXTRACTED PAGE CONTENT:\n${extracted}`, anchors: pageSnapshot.anchors };
+      }
+    }
 
-    // 2. Step 1: Smart Event Enrichment using Google Search tool
-    const researchPrompt = `You are EventLens, a strict, fact-verified student event intelligence researcher.
+    // 2. Smart Web Enrichment via Tavily Search (Free Tier, no Gemini Search Grounding billing needed)
+    const { name, organizer, location } = pageSnapshot.anchors || {};
+    const searchQuery = name
+      ? `"${name}" ${organizer} ${location} rules tracks prizes eligibility registration`.replace(/\s+/g, " ").trim()
+      : `${normalizedUrl} event rules tracks prizes eligibility`;
 
-SUBMITTED EVENT URL: ${normalizedUrl}
-
-${
-  pageSnapshot.ok && pageSnapshot.text
-    ? `EXTRACTED CONTENT FROM THE PASTED LINK:\n${pageSnapshot.text}`
-    : `Note: Direct HTML fetch could not read the page body. Use Google Search to look up "${normalizedUrl}" and official event details.`
-}
-
-Execute this exact 4-step workflow:
-1. EXTRACT ANCHOR IDENTITY from the pasted link content: exact event name, organizer, venue/city, date, and timings.
-2. AUDIT MISSING DETAILS: Check if eligibility, team size, registration deadline, registration fee, theme/tracks, prizes, judging criteria, or registration link are missing or TBA on the pasted page.
-3. SMART WEB ENRICHMENT: If any details are missing, use Google Search with the event name + organizer + venue/year to locate official sources (official event site, Devfolio, Unstop, Devpost, MLH, organizer announcements).
-   - ANTI-COLLISION RULE: Only merge external details if the source matches at least 2 of 3 anchors (same event name/edition, same date window, same organizer or venue/city). Discard older years or events in other cities.
-   - HONESTY RULE: If a detail is not confirmed on the pasted link or a verified matching web source, state "Not specified". NEVER guess or invent fees, prizes, or rules.
-4. PRODUCE A DETAILED RESEARCH DOSSIER listing every verified field and explicitly marking whether each fact came from [PASTED LINK] or [WEB SOURCE: <exact URL>]. Also identify the event category (Tech Hackathon, Management / Case Fest, Competitive Coding / CTF, or Workshop / Conference) and tailored preparation topics/tools.`;
-
-    const researchInteraction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: researchPrompt,
-      tools: [{ type: "google_search" }]
-    });
-
-    const researchNotes = researchInteraction.output_text || "";
-    const webCitations = extractCitations(researchInteraction);
+    const webResults = await tavilySearch(searchQuery, 5);
 
     const sourceMap = new Map();
     sourceMap.set(normalizedUrl, {
-      title: "Pasted Event Link",
+      title: name || "Pasted Event Link",
       url: normalizedUrl,
       origin: "pasted_link"
     });
 
-    for (const cite of webCitations) {
-      if (!sourceMap.has(cite.url)) {
-        sourceMap.set(cite.url, cite);
+    for (const r of webResults) {
+      if (!sourceMap.has(r.url)) {
+        sourceMap.set(r.url, {
+          title: r.title,
+          url: r.url,
+          origin: "web_search"
+        });
       }
     }
 
     const verifiedSources = Array.from(sourceMap.values());
 
-    // 3. Step 2: Format verified research notes into strict JSON schema
-    const formatPrompt = `Convert the verified event research below into the required JSON schema.
+    // 3. Single Gemini call: cross-check anchors, merge verified facts, build adaptive prep guide -> strict JSON
+    const prompt = `You are EventLens, a strict, fact-verified student event intelligence engine.
 
-PASTED URL: ${normalizedUrl}
+SUBMITTED EVENT URL: ${normalizedUrl}
 
-VERIFIED WEB SOURCES FOUND:
-${JSON.stringify(verifiedSources, null, 2)}
+--- CONTENT FROM PASTED LINK ---
+${pageSnapshot.ok ? pageSnapshot.text : "Could not directly read the pasted URL body."}
 
-RESEARCH NOTES:
-${researchNotes}
+--- EXTERNAL WEB SEARCH RESULTS (FOR SMART ENRICHMENT) ---
+${
+  webResults.length
+    ? JSON.stringify(webResults, null, 2)
+    : process.env.TAVILY_API_KEY
+      ? "No matching external web results found."
+      : "External web search is not configured (TAVILY_API_KEY missing)."
+}
 
-Strict mapping rules:
-- For any detail found on the pasted page: source_type = "from_pasted_link", source_url = "${normalizedUrl}".
-- For any detail enriched from an external web source: source_type = "from_the_web", source_url = the matching verified URL from VERIFIED WEB SOURCES FOUND (or exact URL cited in research notes).
-- For any detail not confirmed: value = "Not specified", source_type = "not_found", source_label = "Not publicly listed", source_url = "".
-- Set enrichment_status to:
-  * "enriched_from_web" if at least one missing field was filled from verified web sources,
-  * "complete_on_page" if the pasted page already had all major details,
-  * "partial_only" if key details remain missing after searching.
-- Tailor prep_guide specifically to event_category:
-  * Tech Hackathon -> APIs, frameworks/stacks matched to tracks, rapid MVP deployment, demo & pitch prep.
-  * Management / Case Fest -> Case frameworks (SWOT, 3Cs, GTM), market sizing (TAM/SAM/SOM), financial logic, deck storytelling.
-  * Competitive Coding / CTF -> Core algorithms/categories, toolchain setup, time management.
-  * Workshop / Conference -> Prerequisite concepts, laptop/tool setup, questions to ask.
-- Provide exactly 4 useful student quick_questions tailored to this event.`;
+Follow these strict rules to produce the JSON dossier:
+1. EXTRACT ANCHOR IDENTITY from the pasted link content first: event name, organizer, venue/city, date, and timings.
+2. ANTI-COLLISION CROSS-CHECK before using ANY external web result:
+   - Only merge facts from an external search result if it matches at least 2 of 3 anchors from the pasted link (same event name/edition, same date window, same organizer or venue/city).
+   - Discard results from previous years or similarly named events in different cities.
+3. PROVENANCE TAGGING (CRITICAL):
+   - If a detail came from the pasted link: source_type = "from_pasted_link", source_url = "${normalizedUrl}", source_label = short platform name (e.g., "Luma Page", "Event Page").
+   - If a missing detail was filled from a verified external web result: source_type = "from_the_web", source_url = that exact result's "url", source_label = short domain/site label (e.g., "Devfolio", "Unstop", "Official Site").
+   - If a detail is NOT confirmed in either source: value = "Not specified", source_type = "not_found", source_label = "Not publicly listed", source_url = "". NEVER guess fees, prizes, team sizes, or deadlines.
+4. ENRICHMENT STATUS:
+   - "enriched_from_web": at least one field was filled from verified external web results.
+   - "complete_on_page": all key details were already on the pasted link.
+   - "partial_only": key details remain missing after checking both sources (explain honestly in enrichment_note).
+5. ADAPTIVE PREP GUIDE:
+   - Classify event_category accurately and tailor prep_guide:
+     * Tech Hackathon -> APIs, frameworks/stacks matched to tracks, rapid MVP deployment, demo & pitch prep.
+     * Management / Case Fest -> Case frameworks (SWOT, 3Cs, GTM), market sizing (TAM/SAM/SOM), financial logic, deck storytelling.
+     * Competitive Coding / CTF -> Core algorithms/categories, environment setup, time strategy.
+     * Workshop / Conference -> Foundational concepts, laptop/tool setup, questions to ask.
+   - Include exactly 4 practical student quick_questions tailored to this event.`;
 
-    const structuredInteraction = await ai.interactions.create({
+    const interaction = await ai.interactions.create({
       model: MODEL_NAME,
-      input: formatPrompt,
+      input: prompt,
       response_format: {
         type: "text",
         mime_type: "application/json",
@@ -305,7 +393,7 @@ Strict mapping rules:
       }
     });
 
-    const dossier = JSON.parse(structuredInteraction.output_text);
+    const dossier = parseJsonSafe(interaction.output_text || "{}");
 
     return res.status(200).json({
       submitted_url: normalizedUrl,

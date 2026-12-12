@@ -2,25 +2,33 @@ import { GoogleGenAI } from "@google/genai";
 
 const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
 
-function extractCitations(interaction) {
-  const citations = [];
-  for (const step of interaction.steps || []) {
-    if (step.type === "model_output") {
-      for (const contentBlock of step.content || []) {
-        if (contentBlock.type === "text" && contentBlock.annotations) {
-          for (const annotation of contentBlock.annotations) {
-            if (annotation.type === "url_citation" && annotation.url) {
-              citations.push({
-                title: annotation.title || annotation.url,
-                url: annotation.url
-              });
-            }
-          }
-        }
-      }
-    }
+async function tavilySearch(query, maxResults = 3) {
+  if (!process.env.TAVILY_API_KEY || !query.trim()) return [];
+  try {
+    const res = await fetch("[https://api.tavily.com/search](https://api.tavily.com/search)", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.TAVILY_API_KEY}`
+      },
+      body: JSON.stringify({
+        query: query.slice(0, 380),
+        search_depth: "basic",
+        max_results: maxResults
+      })
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.results || [])
+      .filter((r) => r.url)
+      .map((r) => ({
+        title: r.title || r.url,
+        url: r.url,
+        content: (r.content || "").slice(0, 900)
+      }));
+  } catch {
+    return [];
   }
-  return citations;
 }
 
 export default async function handler(req, res) {
@@ -41,25 +49,31 @@ export default async function handler(req, res) {
   const ai = new GoogleGenAI({});
 
   try {
+    // Live web lookup scoped to this specific event (uses free Tavily tier, no Gemini billing needed)
+    const searchQuery = `"${eventDossier.event_name || ""}" ${eventDossier.organizer || ""} ${question}`.trim();
+    const webSnippets = await tavilySearch(searchQuery, 3);
+
+    const webContextBlock = webSnippets.length
+      ? `\n\nOPTIONAL WEB SEARCH SNIPPETS (use ONLY if they clearly belong to this exact event and edition):\n${JSON.stringify(webSnippets, null, 2)}`
+      : "";
+
     let interaction;
 
     if (previousInteractionId) {
       interaction = await ai.interactions.create({
         model: MODEL_NAME,
-        input: question,
-        previous_interaction_id: previousInteractionId,
-        tools: [{ type: "google_search" }]
+        input: `STUDENT FOLLOW-UP QUESTION: ${question}${webContextBlock}`,
+        previous_interaction_id: previousInteractionId
       });
     } else {
       const firstTurnInput = `You are EventLens Q&A, a factual assistant answering student questions about ONE specific event.
 
 VERIFIED EVENT DOSSIER (Original URL: ${submittedUrl}):
-${JSON.stringify(eventDossier, null, 2)}
+${JSON.stringify(eventDossier, null, 2)}${webContextBlock}
 
 Rules:
 - Answer concisely and directly in plain language.
-- Base your answer primarily on the Verified Event Dossier above.
-- If the student asks about a specific detail not present in the dossier, use Google Search to check official sources for "${eventDossier.event_name}" by "${eventDossier.organizer}".
+- Rely primarily on the Verified Event Dossier above. Only use web snippets if they clearly match this exact event, organizer, and year.
 - If the detail is genuinely not listed anywhere officially, say clearly: "This isn't confirmed on the official event page or web sources—check directly with the organizer." Never guess.
 - Briefly note whether the answer came from the pasted link or an official web source.
 
@@ -67,14 +81,15 @@ STUDENT QUESTION: ${question}`;
 
       interaction = await ai.interactions.create({
         model: MODEL_NAME,
-        input: firstTurnInput,
-        tools: [{ type: "google_search" }]
+        input: firstTurnInput
       });
     }
 
+    const sources = webSnippets.map((s) => ({ title: s.title, url: s.url }));
+
     return res.status(200).json({
       answer: interaction.output_text || "I could not generate an answer for that question.",
-      sources: extractCitations(interaction),
+      sources,
       interaction_id: interaction.id
     });
   } catch (err) {
